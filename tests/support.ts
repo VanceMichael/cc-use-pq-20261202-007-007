@@ -8,6 +8,21 @@ export function catalog(): Catalog {
   return readCatalog(JSON.parse(readFileSync(new URL('../../examples/catalog.json', import.meta.url), 'utf8')));
 }
 
+/** 同一站点两次到访、分别经 KeeperA 与 KeeperC 路段进入的合成图录 */
+export function correctionCatalog(): Catalog {
+  return readCatalog(JSON.parse(readFileSync(new URL('../../examples/correction-scenario.json', import.meta.url), 'utf8')));
+}
+
+export function doubleRequest(overrides: Partial<RequestDraft> = {}): RequestDraft {
+  return {
+    id: 'Double', party: 4, mode: 'assisted', purpose: 'survey',
+    from: 'Gate', to: 'Bank', earliest: 20, deadline: 120, milestones: ['Stone', 'Bypass'],
+    ...overrides,
+  };
+}
+
+export const hexDigest = (ch: string) => ch.repeat(64);
+
 export interface RequestDraft {
   id: string;
   party: number;

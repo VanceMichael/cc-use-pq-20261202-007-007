@@ -6,6 +6,9 @@ import { Ledger } from './service/ledger.js';
 import { portableCloseout, verifyCompletion } from './service/evidence-export.js';
 import { shiftRegister } from './service/views.js';
 import { fieldPacket } from './service/reconciliation.js';
+import {
+  caseArchiveView, correctionDetailView, listCorrectionsView,
+} from './service/correction-views.js';
 
 type Handler = (ledger: Ledger, args: string[]) => unknown;
 const operations: Record<string, { count: number; usage: string; run: Handler }> = {
@@ -29,6 +32,18 @@ const operations: Record<string, { count: number; usage: string; run: Handler }>
     count: 3, usage: 'shift <actor> <start> <end>',
     run: (ledger, [actor, start, end]) => shiftRegister(ledger.snapshot(),
       id(actor, 'actor'), minute(start), minute(end)),
+  },
+  archive: {
+    count: 2, usage: 'archive <actor> <case>',
+    run: (ledger, [actor, key]) => caseArchiveView(ledger.snapshot(), id(actor, 'actor'), key),
+  },
+  corrections: {
+    count: 2, usage: 'corrections <actor> <case>',
+    run: (ledger, [actor, key]) => listCorrectionsView(ledger.snapshot(), id(actor, 'actor'), key),
+  },
+  correction: {
+    count: 2, usage: 'correction <actor> <correction-id>',
+    run: (ledger, [actor, key]) => correctionDetailView(ledger.snapshot(), id(actor, 'actor'), key),
   },
 };
 

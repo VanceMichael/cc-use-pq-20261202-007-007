@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { id, page, readJson } from '../domain/input.js';
+import { id, int, page, readJson } from '../domain/input.js';
 import { DomainError, maximumTime, requireCondition } from '../domain/model.js';
 import { readiness } from '../routing/readiness.js';
 import type { Ledger } from './ledger.js';
@@ -9,6 +9,9 @@ import {
 } from './views.js';
 import { portableCloseout, viewDossier } from './evidence-export.js';
 import { fieldPacket, reconcile } from './reconciliation.js';
+import {
+  caseArchiveView, correctionDetailView, correctionFactsView, listCorrectionsView,
+} from './correction-views.js';
 
 const limit = 1_048_576;
 
@@ -120,9 +123,11 @@ async function handle(ledger: Ledger, request: IncomingMessage, response: Server
   }
   const [resource, ref, action] = parts;
   const list = new Set(['catalog', 'inbox', 'cases', 'notices', 'shift', 'reconcile', 'readiness']);
+  const caseActions = ['history', 'packet', 'dossier', 'closeout', 'corrections', 'correction-facts', 'archive'];
   const exists = (parts.length === 1 && list.has(resource)) ||
     (parts.length === 2 && resource === 'cases' && Boolean(ref)) ||
-    (parts.length === 3 && resource === 'cases' && Boolean(ref) && ['history', 'packet', 'dossier', 'closeout'].includes(action)) ||
+    (parts.length === 2 && resource === 'corrections' && Boolean(ref)) ||
+    (parts.length === 3 && resource === 'cases' && Boolean(ref) && caseActions.includes(action)) ||
     (parts.length === 3 && resource === 'reaches' && Boolean(ref) && action === 'occupancy');
   requireCondition(exists, 'missing-route', '此资源不存在', 404);
   requireVerb(request, response, 'GET');
@@ -133,6 +138,11 @@ async function handle(ledger: Ledger, request: IncomingMessage, response: Server
       query(search, []);
       reply(response, 200, catalogView(state, actor));
       return;
+    case 'corrections': {
+      query(search, []);
+      reply(response, 200, correctionDetailView(state, actor, ref));
+      return;
+    }
     case 'inbox': {
       const { after, size } = cursorParams(search, ['pending']);
       const pending = search.get('pending');
@@ -148,11 +158,28 @@ async function handle(ledger: Ledger, request: IncomingMessage, response: Server
       } else if (action === 'history') {
         const { after, size } = cursorParams(search);
         reply(response, 200, timeline(state, actor, ref, after, size));
+      } else if (action === 'corrections') {
+        query(search, []);
+        reply(response, 200, listCorrectionsView(state, actor, ref));
+      } else if (action === 'correction-facts') {
+        query(search, []);
+        reply(response, 200, correctionFactsView(state, actor, ref));
+      } else if (action === 'archive') {
+        query(search, []);
+        reply(response, 200, caseArchiveView(state, actor, ref));
+      } else if (action === 'closeout') {
+        query(search, ['seq']);
+        const seqRaw = search.get('seq');
+        let seq: number | undefined;
+        if (seqRaw !== null) {
+          requireCondition(/^\d{1,6}$/.test(seqRaw), 'invalid-query', 'seq 应为正整数签发版本号', 400);
+          seq = int(Number(seqRaw), 'seq', 1, 1_000_000);
+        }
+        reply(response, 200, portableCloseout(state, actor, ref, seq));
       } else {
         query(search, []);
         const result = action === 'packet' ? fieldPacket(state, actor, ref) :
-          action === 'dossier' ? viewDossier(state, actor, ref) :
-          action === 'closeout' ? portableCloseout(state, actor, ref) : details(state, actor, ref);
+          action === 'dossier' ? viewDossier(state, actor, ref) : details(state, actor, ref);
         reply(response, 200, result);
       }
       return;

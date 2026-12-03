@@ -11,6 +11,7 @@
     "start": "node dist/src/server.js",
     "test": "npm run build && node --test dist/tests/*.test.js",
     "acceptance": "npm run build && node dist/tests/acceptance.js",
+    "correction-acceptance": "npm run build && node dist/tests/correction-acceptance.js",
     "field": "node dist/src/field-cli.js"
   },
   "devDependencies": {

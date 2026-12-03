@@ -2,7 +2,11 @@ import { id, int, interval, obj, fields, readRequest, string, choose } from '../
 import { principal, requireCondition } from '../domain/model.js';
 import type { State } from '../domain/model.js';
 import { readObservation } from '../domain/evidence.js';
+import { readCorrectionDraft } from '../domain/correction.js';
 import { registerObservation, reviewObservation, sealDossier } from './dossier.js';
+import {
+  issueCorrection, rejectCorrection, reviewCorrection, submitCorrection,
+} from './corrections.js';
 import { acknowledge } from './journal.js';
 import { announce, lift } from './closures.js';
 import { cancel, confirm, expire, hold, issue, recover } from './permits.js';
@@ -97,6 +101,47 @@ const operations: Record<string, Handler> = {
   },
   seal(state, actor, data) {
     return sealDossier(state, actor, ...permitInput(data));
+  },
+  errata(state, actor, data) {
+    return submitCorrection(state, actor, readCorrectionDraft(data));
+  },
+  errataReview(state, actor, data) {
+    fields(data, ['correction', 'result', 'note'], 'input');
+    return reviewCorrection(state, actor, id(data.correction, 'correction'),
+      choose(data.result, ['accept', 'return'], 'result'), string(data.note, 'note'));
+  },
+  errataIssue(state, actor, data) {
+    const base = permitInput(data, ['correction']);
+    return issueCorrection(state, actor, ...base, id(data.correction, 'correction'));
+  },
+  errataReject(state, actor, data) {
+    fields(data, ['correction', 'reason'], 'input');
+    return rejectCorrection(state, actor, id(data.correction, 'correction'), string(data.reason, 'reason', 3, 1500));
+  },
+  // 同义操作名，便于不同调用端按“更正/勘误”习惯接入
+  correct(state, actor, data) {
+    return operations.errata(state, actor, data);
+  },
+  correctReview(state, actor, data) {
+    return operations.errataReview(state, actor, data);
+  },
+  correctIssue(state, actor, data) {
+    return operations.errataIssue(state, actor, data);
+  },
+  correctReject(state, actor, data) {
+    return operations.errataReject(state, actor, data);
+  },
+  correction(state, actor, data) {
+    return operations.errata(state, actor, data);
+  },
+  correctionReview(state, actor, data) {
+    return operations.errataReview(state, actor, data);
+  },
+  correctionIssue(state, actor, data) {
+    return operations.errataIssue(state, actor, data);
+  },
+  correctionReject(state, actor, data) {
+    return operations.errataReject(state, actor, data);
   },
   acknowledge(state, actor, data) {
     fields(data, ['delivery'], 'input');

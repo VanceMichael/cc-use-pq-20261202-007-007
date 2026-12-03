@@ -1,6 +1,6 @@
 import { findCase, findReach, ordinal, principal, requireCondition } from '../domain/model.js';
 import type { Case, State } from '../domain/model.js';
-import type { Closeout, Observation, Review } from '../domain/evidence.js';
+import type { Closeout, EvidenceBundle, Observation, Review, VoucherLifecycle } from '../domain/evidence.js';
 import { fingerprint, include, send, verifyRevision } from './journal.js';
 
 export interface Visit {
@@ -43,8 +43,9 @@ export function registerObservation(state: State, actor: string, observed: Obser
   requireCondition(record.travel.checkedInAt !== undefined &&
     (record.phase === 'active' || record.travel.finishedAt !== undefined),
     'wrong-phase', '没有到访材料，不能记录现场情况', 409);
-  requireCondition(!state.dossier.closeouts.some(item => item.case === observed.case),
-    'dossier-sealed', '交班凭单已封存', 409);
+  const sealed = currentCloseout(state, observed.case);
+  requireCondition(sealed === null,
+    'dossier-sealed', '交班凭单当前有效并已封存；如需更正请先提交交班勘误', 409);
   requireCondition(!state.dossier.observations.some(item => item.id === observed.id),
     'duplicate-observation', '该观察编号已被采用', 409);
   const visit = observerVisit(state, record, observed);
@@ -66,14 +67,45 @@ function observation(state: State, ref: string) {
   return item;
 }
 
+/** 同一申请的全部签发版本，按签发序号排列（摘要文档不可变） */
+export function closeoutsFor(state: State, caseId: string): Closeout[] {
+  return state.dossier.closeouts
+    .filter(item => item.case === caseId)
+    .sort((a, b) => a.seq - b.seq);
+}
+
+/** 同一申请各版本的生命周期记录 */
+export function lifecycleRows(state: State, caseId: string): VoucherLifecycle[] {
+  return state.dossier.lifecycle
+    .filter(item => item.case === caseId)
+    .sort((a, b) => a.seq - b.seq);
+}
+
+export function lifecycleFor(state: State, caseId: string, seq: number): VoucherLifecycle | undefined {
+  return state.dossier.lifecycle.find(item => item.case === caseId && item.seq === seq);
+}
+
+/** 当前仍有效的凭单；被勘误暂停或已被替代时为 null */
+export function currentCloseout(state: State, caseId: string): Closeout | null {
+  const row = lifecycleRows(state, caseId).find(item => item.status === 'current');
+  if (!row) return null;
+  return closeoutsFor(state, caseId).find(item => item.seq === row.seq) ?? null;
+}
+
+/** 最新一个签发版本（可能处于 suspended/superseded） */
+export function latestCloseout(state: State, caseId: string): Closeout | null {
+  const versions = closeoutsFor(state, caseId);
+  return versions[versions.length - 1] ?? null;
+}
+
 export function reviewObservation(state: State, actor: string, ref: string, result: Review['result'], note: string) {
   const observed = observation(state, ref);
   const record = findCase(state, observed.case);
   const visit = observerVisit(state, record, observed);
   requireCondition(visit.reviewedBy.includes(actor) && principal(state.catalog, actor).role === 'custodian',
     'actor-not-allowed', '只能由该到访记录关联的路段管理人复核', 403);
-  requireCondition(!state.dossier.closeouts.some(item => item.case === observed.case),
-    'dossier-sealed', '交班凭单已封存', 409);
+  requireCondition(currentCloseout(state, observed.case) === null,
+    'dossier-sealed', '交班凭单当前有效并已封存；勘误调查期间可继续核对材料', 409);
   const item = { observation: ref, result, note, by: actor, at: state.lastAt };
   state.dossier.reviews.push(item);
   include(state, actor, 'observation-reviewed', { observation: ref, result }, record);
@@ -87,8 +119,9 @@ export function dossierFor(state: State, record: Case) {
   const ids = new Set(observations.map(entry => entry.id));
   const reviews = state.dossier.reviews.filter(row => ids.has(row.observation));
   const latest = new Map(reviews.map(item => [item.observation, item]));
-  const closed = state.dossier.closeouts.find(entry => entry.case === record.request.id) ?? null;
-  return { visits: visits(state, record), observations, reviews, latest, closed };
+  const closeouts = closeoutsFor(state, record.request.id);
+  const closed = currentCloseout(state, record.request.id) ?? closeouts[closeouts.length - 1] ?? null;
+  return { visits: visits(state, record), observations, reviews, latest, closed, closeouts };
 }
 
 function openFindings(observations: Observation[], reviews: Map<string, Review>) {
@@ -115,21 +148,30 @@ export function sealDossier(state: State, actor: string, ref: string, revision: 
   const open = openFindings(current.observations, current.latest);
   requireCondition(!current.observations.some(item => item.severity === 'urgent' && open.includes(item.id)),
     'unreviewed-urgent', '仍有紧急观察等待处理', 409);
-  const body = {
+  const evidence: EvidenceBundle = structuredClone({
+    visits: current.visits,
+    data: current.observations,
+    review: current.reviews,
+  });
+  const claims: Omit<Closeout, 'issueDigest'> = {
+    seq: 1,
     case: ref,
     revision: record.revision,
     permit: record.receipt.digest,
     parties: record.request.party,
-    outcome: (record.phase === 'completed' ? 'complete' : 'partial') as Closeout['outcome'],
+    outcome: (record.phase === 'completed' ? 'complete' : 'partial'),
     visited: current.visits.map(visit => visit.post),
     openFindings: open,
     observations: current.observations.map(item => item.id).sort(ordinal),
     reviewDigest: fingerprint({ visits: current.visits, data: current.observations, review: current.reviews }),
     issuedAt: state.lastAt,
     issuedBy: actor,
+    corrections: [],
+    evidence,
   };
-  const document = { ...body, issueDigest: fingerprint(body) };
+  const document: Closeout = { ...claims, issueDigest: fingerprint(claims) };
   state.dossier.closeouts.push(document);
+  state.dossier.lifecycle.push({ case: ref, seq: 1, status: 'current', suspensionLog: [] });
   include(state, actor, 'dossier-sealed', { digest: document.issueDigest }, record);
   send(state, record.request.owner, record, 'field-closeout', document.issueDigest);
   return document;

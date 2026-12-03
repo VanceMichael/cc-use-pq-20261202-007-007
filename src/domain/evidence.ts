@@ -1,5 +1,6 @@
 import { array, choose, fields, id, int, obj, string, unique } from './input.js';
 import { requireCondition } from './model.js';
+import type { SuspensionEntry } from './correction.js';
 
 export type ObservationKind = 'condition' | 'access' | 'marker';
 export type FindingSeverity = 'routine' | 'follow-up' | 'urgent';
@@ -30,9 +31,44 @@ export interface Review {
   note: string;
   by: string;
   at: number;
+  /** 该复核判断因哪一份交班勘误改变了到访或证据来源而失效（记录保留，不删除） */
+  invalidatedBy?: string;
+  /** 由哪一份已签发勘误的管理人复核转化而来 */
+  correction?: string;
+}
+
+export type CloseoutStatus = 'current' | 'suspended' | 'superseded';
+
+/** 某次签发时冻结的完整证据，使旧凭单在勘误之后仍可独立核验 */
+export interface EvidenceBundle {
+  visits: Array<{
+    index: number;
+    post: string;
+    arrivedAt: number;
+    reviewedBy: string[];
+    voided?: boolean;
+    amendedBy?: string;
+  }>;
+  data: Observation[];
+  review: Review[];
+}
+
+/** 凭单版本的生命周期（暂停/恢复/替代），独立于不可变的签发摘要文档 */
+export interface VoucherLifecycle {
+  case: string;
+  seq: number;
+  status: CloseoutStatus;
+  suspensionLog: SuspensionEntry[];
+  suspendedAt?: number;
+  suspendedBy?: string;
+  suspensionReason?: string;
+  supersededAt?: number;
+  supersededByCorrection?: string;
 }
 
 export interface Closeout {
+  /** 同一申请的签发版本序号，从 1 开始 */
+  seq: number;
   case: string;
   revision: number;
   permit: string;
@@ -45,12 +81,19 @@ export interface Closeout {
   issueDigest: string;
   issuedAt: number;
   issuedBy: string;
+  /** 截至本次再签发累计已成立的勘误编号 */
+  corrections: string[];
+  /** 直接产生本版本的勘误 */
+  viaCorrection?: string;
+  /** 签发当日冻结的材料 */
+  evidence?: EvidenceBundle;
 }
 
 export interface Dossier {
   observations: Observation[];
   reviews: Review[];
   closeouts: Closeout[];
+  lifecycle: VoucherLifecycle[];
 }
 
 function evidence(raw: unknown, path: string): EvidenceRef {

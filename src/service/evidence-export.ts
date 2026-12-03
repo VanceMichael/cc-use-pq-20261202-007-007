@@ -1,7 +1,7 @@
 import { id } from '../domain/input.js';
 import { canRead, findCase, ordinal, principal, requireCondition } from '../domain/model.js';
 import type { State } from '../domain/model.js';
-import { dossierFor } from '../workflow/dossier.js';
+import { currentCloseout, dossierFor, lifecycleFor, lifecycleRows } from '../workflow/dossier.js';
 import { fingerprint, receiptMaterial } from '../workflow/journal.js';
 
 export function viewDossier(state: State, actor: string, caseRef: string) {
@@ -23,28 +23,50 @@ export function viewDossier(state: State, actor: string, caseRef: string) {
     observations,
     reviews: review,
     closeout: current.closed && keeper ? {
+      seq: current.closed.seq,
       issuedAt: current.closed.issuedAt, outcome: current.closed.outcome,
       issueDigest: current.closed.issueDigest,
     } : current.closed,
+    lifecycle: lifecycleRows(state, caseRef),
   };
 }
 
-export function portableCloseout(state: State, actor: string, caseRef: string) {
+export function portableCloseout(state: State, actor: string, caseRef: string, seq?: number) {
   const record = findCase(state, id(caseRef, 'case'));
   const person = principal(state.catalog, actor);
   requireCondition(person.role === 'dispatcher' || record.request.owner === actor,
     'actor-not-allowed', '只有调度员和本队申请人可导出完整凭单', 403);
-  const current = dossierFor(state, record);
-  requireCondition(current.closed && record.receipt, 'dossier-open', '交班凭单尚未签发', 409);
-  const { issueDigest, ...claims } = current.closed;
-  const evidence = { visits: current.visits, data: current.observations, review: current.reviews };
+  const versions = state.dossier.closeouts
+    .filter(item => item.case === caseRef)
+    .sort((a, b) => a.seq - b.seq);
+  requireCondition(versions.length > 0, 'dossier-open', '交班凭单尚未签发', 409);
+  const closed = seq === undefined
+    ? (currentCloseout(state, caseRef) ?? versions[versions.length - 1])
+    : versions.find(item => item.seq === seq);
+  requireCondition(closed, 'missing-closeout', '找不到该签发版本的交班凭单', 404);
+  requireCondition(record.receipt, 'dossier-open', '交班凭证与签发许可不一致', 409);
+  const { issueDigest, ...claims } = closed;
+  const fallback = dossierFor(state, record);
+  const evidence = closed.evidence ?? {
+    visits: fallback.visits,
+    data: fallback.observations,
+    review: fallback.reviews,
+  };
   const permit = { ...record.receipt };
   const material = receiptMaterial(record, permit.issuedAt, permit.by);
   requireCondition(issueDigest === fingerprint(claims) &&
-    current.closed.reviewDigest === fingerprint(evidence) &&
-    current.closed.permit === permit.digest && fingerprint(material) === permit.digest,
+    closed.reviewDigest === fingerprint(evidence) &&
+    closed.permit === permit.digest && fingerprint(material) === permit.digest,
     'integrity-failure', '交班凭单与台账内的证据不一致', 500);
-  return { schema: 1, closeout: current.closed, permit, material, evidence };
+  // 导出的证据与凭单内嵌快照保持同内容但不共享引用，避免调用方篡改证据时改写凭单摘要
+  return {
+    schema: 1,
+    closeout: closed,
+    lifecycle: lifecycleFor(state, caseRef, closed.seq) ?? null,
+    permit,
+    material,
+    evidence: structuredClone(evidence),
+  };
 }
 
 function proofLinks(root: Record<string, unknown>, rows: unknown) {

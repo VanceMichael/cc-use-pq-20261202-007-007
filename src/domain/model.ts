@@ -1,4 +1,5 @@
 import type { Dossier } from './evidence.js';
+import type { Correction } from './correction.js';
 
 export type Minute = number;
 export type TravelMode = 'walk' | 'assisted';
@@ -163,6 +164,7 @@ export interface State {
   outbox: Delivery[];
   history: ArchiveLine[];
   dossier: Dossier;
+  corrections: Correction[];
 }
 
 export const live: ReadonlySet<Status> = new Set(['held', 'issued', 'active']);
@@ -199,7 +201,8 @@ export function ordinal(a: string, b: string) {
 }
 
 export function initialState(catalog: Catalog): State {
-  return { version: 0, catalog, lastAt: 0, cases: [], closures: [], history: [], outbox: [], dossier: { observations: [], reviews: [], closeouts: [] } };
+  return { version: 0, catalog, lastAt: 0, cases: [], closures: [], history: [], outbox: [],
+    dossier: { observations: [], reviews: [], closeouts: [], lifecycle: [] }, corrections: [] };
 }
 
 export function findCase(state: State, id: string): Case {

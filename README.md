@@ -7,10 +7,11 @@
 使用 Node.js 22.16 或更高的 22 系列及锁定的开发依赖。
 
 - `npm run build` 编译 TypeScript。
-- `npm test` 运行路径、权限、阶段变更、并发重试、存档和 HTTP 测试。
+- `npm test` 运行路径、权限、阶段变更、并发重试、存档和 HTTP 测试（含交班勘误的 6 组测试）。
 - `npm run acceptance` 在独立服务进程上验证临时封闭、重新排程和踏勘凭单封存。
-- `PORT=8080 SURVEY_DB=./survey.sqlite npm start` 在本机启动服务。`SURVEY_DB` 省略时使用内存台账，`SURVEY_CATALOG` 可指定图录文件，缺省图录见 `examples/catalog.json`。
-- `npm run field -- --help` 查看离线命令。带台账的命令使用同一个 `SURVEY_DB`。凭单可以独立复核。
+- `npm run correction-acceptance` 在独立服务进程上重复验证两人并发提交勘误、分管理人复核、暂停补料与两次再签发。
+- `PORT=8080 SURVEY_DB=./survey.sqlite npm start` 在本机启动服务。`SURVEY_DB` 省略时使用内存台账，`SURVEY_CATALOG` 可指定图录文件，缺省图录见 `examples/catalog.json`；`examples/correction-scenario.json` 是同一站点两次到访、分属 KeeperA/KeeperC 路段的勘误场景图录。
+- `npm run field -- --help` 查看离线命令。带台账的命令使用同一个 `SURVEY_DB`。凭单可以独立复核。`field archive <actor> <case>`、`field corrections <actor> <case>`、`field correction <actor> <勘误号>` 可离线查勘误归档。
 
 服务仅监听 `127.0.0.1`。供受信本地操作者使用。业务角色由图录规定，请求头 `X-Survey-Actor` 表示已经由调用端识别的操作者。向远端开放前需要外部身份校验。封存的 SHA-256 用于比较内容完整性。凭单接收方应从可信渠道核对摘要。
 
@@ -29,6 +30,15 @@
 3. 引导员凭 `case,revision,digest` 在计划开始分钟 `checkIn`。按路段序号 `leg` 从 0 开始登记 `enter` 和 `leave`。进入需要与计划分钟一致并通过现场容量检查，退出以实际时间记账。封闭影响途中人员时可以登记退出。清空现场后用 `finish` 交接，按 `disposition` 记录正常完成或在实际到达的站点提前结束，提前结束须附 `note`。当错过后续预约时，可以记录实际退出并提前结束。
 4. 申请人或引导员可用 `observe` 留下观察，包含 `case,revision,id,post,visit,category,severity,note,refs`。到访序号来自实际通行，紧急观察须提供附件的媒体类型和指纹。管理人通过 `review` 写入 `observation,result,note`。访问过的经停点需有已接受的记录，所有紧急记录须被复核通过。调度员完成现场交接后可 `seal`。凭单的完整或部分结论来自交接结果，普通待跟进记录可继续在凭单列示。
 5. 变更产生个人通知，可用 `acknowledge` 提交 `delivery` 编号确认到达。确认通知与同意路线分开。
+6. 已封存交班发现材料错挂到访等问题时，由调度员办理可追溯的交班勘误。`errata` 提交 `case,revision,id,kind,title,reason,factDigest,items`，`kind` 三选一且事项类型必须一致：
+   - `caption`（只改照片说明）：事项为 `{op:'caption',observation,field:'note'|'label',text,ref?}`；只改观察说明或某份指纹材料的标签，材料指纹、到访与归属不变，原复核判断继续沿用。
+   - `attribution`（改实际材料归属）：事项为 `{op:'attribute',observation,visit,post}`；把观察改挂到另一次**实际到访**（`visit/post` 必须与通行派生记录一致）。旧通行证据（`enter/leave` 与 `crossings`）和原凭单材料一律保留，不做删除。
+   - `visit`（实际到访记录本身需要更正）：事项为 `{op:'visit',visit,action:'void',note}`；把误登记的到访标记为不成立，原始 crossing 仍留在台账与事实包中。
+
+   提交前调度员应先 `GET /cases/{id}/correction-facts` 核对当时可取得的现场事实（到访、通行记录、观察、复核、已签发版本），把返回的 `factDigest` 随勘误提交；指纹不符会拒绝。勘误记录冻结提交时的事实包 `basis`，之后台账变化不影响查档。
+   勘误按更正后判断计算 `requiredReviewers`：归属目标到访或被更正到访的真实路段管理人。管理人用 `errataReview` 提交 `{correction,result:'accept'|'return',note}`；非该到访责任管理人（包括原到访的旧复核人）返回 `actor-not-allowed`。仅当到访或证据来源变化时，涉及该观察/到访的旧复核在签发时被标记 `invalidatedBy`（记录保留），无关复核不受影响；caption 勘误不失效任何旧复核。
+   若勘误预判会使已认定到访的经停点失去复核支持，或紧急观察回到待核对，提交即把当前凭单版本置为 `suspended`（记录暂停时间、原因与勘误号），该交班不再被查询为当前有效；暂停期间 `observe`/`review` 可继续补充调查材料。caption 类不动摇结论的勘误不暂停凭单。
+   调度员在复核齐备且勘误后的事实通过与 `seal` 相同的门槛（经停点覆盖、紧急观察已接受）后用 `errataIssue` 提交 `{case,revision,correction}` 再签发：生成序号递增的新凭单（冻结当时证据与摘要），旧版本转为 `superseded` 并记录替代时间与勘误号。两份勘误涉及不同观察时可并行调查、先后签发；若与已签发勘误共享同一观察或同一更正到访（含相互矛盾的归属），再签发返回 `correction-conflict`，最终只有一套事实成立；落败勘误用 `errataReject`（`{correction,reason}`）驳回留痕，若它是唯一暂停原因，原凭单恢复 `current`，暂停史保留。新操作另有 `correct/correction*` 同义名。
 
 ## 查询
 
@@ -38,5 +48,6 @@
 - `GET /reaches/{id}/occupancy?start=20&end=40` 区分预约、实际占用和剩余量。
 - `GET /readiness?start=18&end=45&alternatives=true` 按现场风险排列，并可预览暂停计划的替代路线。
 - `GET /notices`、`GET /shift`、`GET /reconcile` 使用 `start,end` 查询封闭、交班及现场差异。
-- `GET /cases/{id}/dossier` 读取观察与复核，`GET /cases/{id}/closeout` 由申请团队或调度员导出完整封存凭单。
+- `GET /cases/{id}/dossier` 读取观察与复核，`GET /cases/{id}/closeout` 由申请团队或调度员导出完整封存凭单；`?seq=N` 导出指定签发版本（默认当前版本），每个版本内嵌签发当日冻结证据，旧凭单在勘误后仍可用 `npm run field -- verify` 独立核验。
+- `GET /cases/{id}/correction-facts` 返回调度员提交勘误前核对的现场事实包与 `factDigest`（附各凭单生命周期）；`GET /cases/{id}/corrections` 列出全部勘误及复核状态；`GET /corrections/{id}` 查看单份勘误、冻结事实包（调度员/申请人）或管理人复核材料切片、冲突勘误；`GET /cases/{id}/archive` 分别查明各签发版本的状态与暂停/替代时间线、全部勘误结论和勘误事件。
 - `npm run field -- verify <closeout.json>` 检查材料与签发摘要是否一致。
